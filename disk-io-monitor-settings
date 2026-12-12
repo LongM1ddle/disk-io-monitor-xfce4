@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "bg_opacity":       85,          # прозрачность фона (0-100%)
     "show_read_pct":    True,        # показывать % чтения
     "show_write_pct":   True,        # показывать % записи
+    "busy_color":       "#4aa3ff",   # цвет бара Total (busy time) в tooltip
 }
 
 
@@ -180,6 +181,14 @@ class SettingsWindow(Gtk.Window):
         self.btn_write.connect("color-set", self._on_write_color)
         grid_col.attach(self.btn_write, 1, 1, 1, 1)
 
+        # Total (busy time) — цвет бара в tooltip
+        grid_col.attach(self._lbl("Цвет Total (загрузка):"), 0, 2, 1, 1)
+        self.btn_busy = Gtk.ColorButton()
+        self.btn_busy.set_use_alpha(False)
+        self._set_color_btn(self.btn_busy, self.cfg.get("busy_color", "#4aa3ff"))
+        self.btn_busy.connect("color-set", self._on_busy_color)
+        grid_col.attach(self.btn_busy, 1, 2, 1, 1)
+
         vbox.pack_start(frame_col, False, False, 0)
 
         # ── Размеры ─────────────────────────────
@@ -314,6 +323,10 @@ class SettingsWindow(Gtk.Window):
         self.cfg["write_color"] = self._rgba_to_hex(btn.get_rgba())
         self._apply()
 
+    def _on_busy_color(self, btn):
+        self.cfg["busy_color"] = self._rgba_to_hex(btn.get_rgba())
+        self._apply()
+
     def _on_bar_width(self, spin):
         self.cfg["bar_width"] = int(spin.get_value())
         self._apply()
@@ -344,6 +357,7 @@ class SettingsWindow(Gtk.Window):
         # Обновляем виджеты
         self._set_color_btn(self.btn_read,  self.cfg["read_color"])
         self._set_color_btn(self.btn_write, self.cfg["write_color"])
+        self._set_color_btn(self.btn_busy,  self.cfg.get("busy_color", "#4aa3ff"))
         self.spin_width.set_value(self.cfg["bar_width"])
         self.spin_height.set_value(self.cfg["bar_height"])
         self.spin_gap.set_value(self.cfg["bar_gap"])

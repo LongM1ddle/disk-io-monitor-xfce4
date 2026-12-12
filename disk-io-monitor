@@ -8,6 +8,11 @@ Disk I/O Monitor — xfce4-genmon-plugin
 Формат: sda || sdb || sdc ||
 (имя диска, затем два вертикальных бара)
 
+Tooltip (наведение курсора) содержит полное имя диска и цветные текстовые
+прогресс-бары Read / Write / Total. genmon отдаёт <tool> в
+gtk_widget_set_tooltip_markup, поэтому используется Pango-разметка
+(<b>, <span foreground=...>) — теги и цвета отображаются, а не печатаются.
+
 Диски ищем через /dev/disk/by-id/ → symlink → /dev/sda
 Процент нагрузки = из /proc/diskstats (read_ms / write_ms)
 
@@ -41,7 +46,12 @@ DEFAULT_CONFIG = {
     "bg_opacity":       85,          # прозрачность фона (0-100%)
     "show_read_pct":    True,        # показывать % чтения
     "show_write_pct":   True,        # показывать % записи
+    "busy_color":       "#4aa3ff",   # цвет бара Total (busy time) в tooltip
 }
+
+# ── Tooltip ──────────────────────────────────────
+TOOLTIP_BAR_W     = 12   # длина текстового бара в символах
+TOOLTIP_EMPTY_CLR = "#6b6b78"  # «пустая» часть бара (видна и на светлом фоне)
 
 
 # ──────────────────────────────────────────────────
@@ -200,8 +210,18 @@ def render_png(disks_data: list, cfg: dict, out_path: Path):
     # ширина одного диска: [gap][R-bar][gap][W-bar][gap]
     disk_w  = gap + bar_w + gap + bar_w + gap
 
-    n       = max(1, len(disks_data))
-    img_w   = n * disk_w
+
+    # ── Ширина под полное имя диска ──────────────────────────────
+    # Подписи замеряем заранее, чтобы «nvme0n1p1» не обрезалось
+    # до «nvme0» и не налезало на соседний диск.
+    probe   = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    pcr     = cairo.Context(probe)
+    pcr.select_font_face("Monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    pcr.set_font_size(8)
+    label_w = {name: pcr.text_extents(name).width for name, _, _ in disks_data}
+
+    disk_ws = [max(disk_w, label_w[name] + 6) for name, _, _ in disks_data]
+    img_w   = sum(disk_ws)
     img_h   = pad_v + bar_h + pad_v + label_h
 
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, img_w, img_h)
@@ -218,7 +238,7 @@ def render_png(disks_data: list, cfg: dict, out_path: Path):
     lc  = (0.70, 0.70, 0.75)   # цвет подписи
 
     for i, (name, read_pct, write_pct) in enumerate(disks_data):
-        ox = i * disk_w   # x-смещение диска
+        ox = sum(disk_ws[:i])   # x-смещение диска (ширина = максимум баров, имя)
 
         rx = ox + gap               # x левого (read) бара
         wx = ox + gap + bar_w + gap # x правого (write) бара
@@ -248,13 +268,13 @@ def render_png(disks_data: list, cfg: dict, out_path: Path):
                 cr.rectangle(wx, by + bar_h - w_h, bar_w, w_h)
                 cr.fill()
 
-        # ── Подпись диска ─────────────────────
+        # ── Подпись диска (полное имя) ─────────
         cr.set_source_rgb(*lc)
         cr.select_font_face("Monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         cr.set_font_size(8)
-        label = name[:5]
+        label = name
         te    = cr.text_extents(label)
-        lx    = ox + disk_w / 2 - te.width / 2 - te.x_bearing
+        lx    = ox + disk_ws[i] / 2 - te.width / 2 - te.x_bearing
         ly    = pad_v + bar_h + pad_v + label_h - 2
         cr.move_to(lx, ly)
         cr.show_text(label)
@@ -281,6 +301,46 @@ def fmt_speed(bps: float) -> str:
 
 
 # ──────────────────────────────────────────────────
+#  Tooltip: имя диска + цветные текстовые бары
+# ──────────────────────────────────────────────────
+def _safe_color(value, fallback: str) -> str:
+    """Пропускает только #rrggbb — иначе Pango сломает разметку тултипа."""
+    c = str(value or "").strip()
+    if len(c) == 7 and c[0] == "#":
+        try:
+            int(c[1:], 16)
+            return c
+        except ValueError:
+            pass
+    return fallback
+
+
+def _bar_parts(pct: float, width: int = TOOLTIP_BAR_W):
+    """Делит процент на (заполненную, пустую) часть текстового бара."""
+    pct  = min(100.0, max(0.0, pct))
+    fill = int(round(pct / 100.0 * width))
+    fill = max(0, min(width, fill))
+    return "█" * fill, "░" * (width - fill)
+
+
+def _bar_line(label: str, pct: float, color: str, speed_bps=None) -> str:
+    """
+    Строка тултипа: «Read  ████████░░░░  45.2%   12.5 MB/s».
+    Строка целиком monospace, чтобы █/░ и проценты выравнивались по колонкам.
+    """
+    fill, rest = _bar_parts(pct)
+    speed = f"   {fmt_speed(speed_bps)}" if speed_bps is not None else ""
+    return (
+        '<span font_family="monospace">'
+        f"{label:<7}"
+        f'<span foreground="{color}">{fill}</span>'
+        f'<span foreground="{TOOLTIP_EMPTY_CLR}">{rest}</span>'
+        f"  {pct:5.1f}%{speed}"
+        "</span>"
+    )
+
+
+# ──────────────────────────────────────────────────
 #  Главная функция
 # ──────────────────────────────────────────────────
 def main():
@@ -297,7 +357,16 @@ def main():
     elapsed_sec = max(0.001, now - prev_time)
 
     disks_data  = []
-    tool_lines  = ["💾 Disk I/O Monitor", ""]
+
+    # Цвета баров тултипа (та же палитра, что на панели)
+    rc = _safe_color(cfg.get("read_color"),  "#44ee77")
+    wc = _safe_color(cfg.get("write_color"), "#ee3333")
+    bc = _safe_color(cfg.get("busy_color"),  "#4aa3ff")
+
+    tool_lines  = [
+        '💾 <b>Disk I/O Monitor</b>',
+        '<span foreground="#9a9aa5">────────────────────────────</span>',
+    ]
 
     for name in sorted(disks.keys()):
         curr = curr_stats.get(name, {})
@@ -319,13 +388,20 @@ def main():
 
         disks_data.append((name, read_pct, write_pct))
 
-        tool_lines.append(f"  📀  {name}   ({disks[name]})")
-        tool_lines.append(f"       ▲ Read:   {read_pct:.1f}%   │   {fmt_speed(read_speed_bps)}")
-        tool_lines.append(f"       ▼ Write:  {write_pct:.1f}%   │   {fmt_speed(write_speed_bps)}")
-        tool_lines.append(f"       ⏱ Total:  {busy_pct:.1f}%")
+        # Имя диска + его устройство
+        tool_lines.append(
+            f'📀 <b>{name}</b>  <span foreground="#9a9aa5">{disks[name]}</span>'
+        )
+        # Цветные текстовые прогресс-бары
+        tool_lines.append(_bar_line("Read",  read_pct,  rc, read_speed_bps))
+        tool_lines.append(_bar_line("Write", write_pct, wc, write_speed_bps))
+        tool_lines.append(_bar_line("Total", busy_pct,  bc))
         tool_lines.append("")
 
-    tool_lines.append("⚙  Нажми для настроек")
+    if len(disks_data) == 0:
+        tool_lines.append('<span foreground="#9a9aa5">Диски не найдены</span>')
+
+    tool_lines.append('⚙ <span foreground="#9a9aa5">Нажми для настроек</span>')
 
     # Сохраняем состояние
     save_state({
